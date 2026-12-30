@@ -13,7 +13,11 @@ triangles and draw the part again. This one reads a path the way `load_mesh` doe
 
 import functools
 import hashlib
+import json
 import pathlib
+import subprocess
+import sys
+import tempfile
 
 SUFFIXES = (".step", ".stp")
 
@@ -21,7 +25,8 @@ SUFFIXES = (".step", ".stp")
 # a board of a few thousand faces takes seconds to read.
 KEPT = 4
 
-# How many of its bodies are named to an agent.
+# How long a file may take to be read before it is brought in, and how many of its bodies are named to an agent.
+SECONDS = 80
 NAMED = 20
 
 
@@ -50,8 +55,16 @@ def read(path):
     from build123d import import_step as reader
 
     path = pathlib.Path(path)
+    try:
+        return _read(reader, path)
+    except ValueError as exc:
+        raise ValueError(f"{path.name} {exc}") from None
+
+
+def _read(reader, path):
+    """`read`, whose refusals go on from the file's name."""
     unreadable = (
-        f"{path.name} could not be read as a STEP model. The download may be cut short or not a STEP file at all; "
+        "could not be read as a STEP model. The download may be cut short or not a STEP file at all; "
         "download it again, or look for the same model as STL"
     )
     try:
@@ -65,7 +78,7 @@ def read(path):
     found = _solids(shape)
     if not found:
         raise ValueError(
-            f"{path.name} has no solids in it, only surfaces or lines, so it has no inside to measure or fit around. "
+            "has no solids in it, only surfaces or lines, so it has no inside to measure or fit around. "
             "Look for a download of the same model marked solid, or use its STL instead"
         )
     return found, faces - sum(len(solid.faces()) for _, solid in found)
@@ -120,3 +133,43 @@ def import_step(file_name, body=None):
     listed = ", ".join(f"{i}. {name or 'unnamed'}" for i, name in enumerate(names[:NAMED], 1)) + (", ..." if len(names) > NAMED else "")
     why = "several bodies called" if body in names else "no body"
     raise ValueError(f"{given.name} has {why} {body!r}; it holds {listed}. Pick one by its number")
+
+
+def bodies(data):
+    """How many solids these bytes hold. Read in a process of its own, because the file is a stranger's and a fault in the
+    kernel ends whatever process it happens in. Raises ValueError with a sentence that goes on from the file's name."""
+    try:
+        ran = subprocess.run(
+            [sys.executable, "-I", "-m", "nurb.stepfile"], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=SECONDS,
+        )
+        said = json.loads(ran.stdout.splitlines()[-1] if ran.stdout else b"")
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"took longer than {SECONDS} seconds to read. Export it again with less detail, or only the part you need") from None
+    except ValueError:
+        raise ValueError("could not be read as a STEP model. Export it again, or look for the same model as STL") from None
+    if "problem" in said:
+        raise ValueError(said["problem"])
+    return said["bodies"]
+
+
+def source(name, path, bodies):
+    """The design that is the file at `path`: one part, or its bodies where the file puts them."""
+    kind, all_of_them = ("assembly", ".children") if bodies > 1 else ("part", "")
+    return f'from nurb import *\n\n\n@{kind}\ndef {name}():\n    return import_step("{path}"){all_of_them}\n'
+
+
+if __name__ == "__main__":
+    from nurb.platform_support import import_build123d
+
+    import_build123d()
+    from build123d import import_step as _reader
+
+    with tempfile.TemporaryDirectory(prefix="nurb-step-") as _folder:
+        _path = pathlib.Path(_folder) / "file.step"
+        _path.write_bytes(sys.stdin.buffer.read())
+        try:
+            _said = {"bodies": len(_read(_reader, _path)[0])}
+        except ValueError as _exc:
+            _said = {"problem": str(_exc)}
+    # The kernel writes to the same place while it reads, so what is said goes last and on a line of its own.
+    print("\n" + json.dumps(_said), flush=True)
