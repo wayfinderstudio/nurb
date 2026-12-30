@@ -12,12 +12,14 @@ import keyword
 import pathlib
 import re
 
-from . import db, platform_support, step_parts, stepfile
+from . import db, platform_support, step_parts, stepfile, variants
 
 KINDS = {suffix: stepfile for suffix in stepfile.SUFFIXES}
 
 # What a design made here calls itself. Taking one of these names would hide the word from its own code.
-TAKEN = {"part", "assembly", "import_step", "use"}
+TAKEN = {"part", "assembly", "import_step", "mirror", "use"}
+# What the other hand of a part is called where its page lists its sizes, so it can be opened, printed and exported there.
+OTHER_HAND = "Mirrored"
 
 
 def name_for(stem):
@@ -90,10 +92,10 @@ def add(conn, project_id, found, path, draft_id=None):
     the whole file, which takes over the part `draft_id` that somebody has only begun to describe."""
     note = f"Imported {found['filename']}"
 
-    def made(name, title, source, draft=None):
+    def made(name, title, source, draft=None, card=None):
         if draft:
             db.adopt_draft(conn, draft, name, source, note=note)
-        part_id = draft or db.create_part(conn, project_id, name, source, note=note)
+        part_id = draft or db.create_part(conn, project_id, name, source, card_md=card, note=note)
         conn.execute("UPDATE parts SET title = ? WHERE id = ?", (title, part_id))
         return part_id
 
@@ -111,5 +113,6 @@ def add(conn, project_id, found, path, draft_id=None):
             return [made(name, found["title"], found["kind"].source(name, path, found["bodies"]), draft_id)]
         parts = step_parts.named(found["parts"], name_for, {*taken, name})
         whole, each = step_parts.sources(name, path, parts)
-        ids = [made(part["name"], part["title"], source) for part, source in zip(parts, each)]
+        other = variants.save("", OTHER_HAND, {"mirrored": True})
+        ids = [made(part["name"], part["title"], source, card=other if any(part["mirrored"]) else None) for part, source in zip(parts, each)]
         return [made(name, found["title"], whole, draft_id), *ids]

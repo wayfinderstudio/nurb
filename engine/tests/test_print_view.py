@@ -224,6 +224,37 @@ def test_a_piece_laid_on_its_side_lies_that_way_in_its_assembly(conn, client):
     assert sizes == {"body": [20, 30, 40], "lid": [40, 30, 3]}
 
 
+def test_a_part_and_its_mirrored_twin_lie_on_the_same_side(conn, client):
+    # Wide at one end, so that it stands well on that end only.
+    foot = '''from nurb import *
+
+
+@part
+def foot(mirrored=False):
+    made = Pos(20, 0, 0) * Box(40, 6, 6) + Pos(1, 4, 0) * Box(2, 30, 20)
+    return mirror(made, about=Plane.YZ) if mirrored else made
+'''
+    pair = '''from nurb import *
+
+
+@assembly
+def pair():
+    return use("foot"), Pos(0, 50, 0) * use("foot", mirrored=True)
+'''
+    parts = make(conn, foot=foot, pair=pair)
+    before = view(client, parts["pair"])["pieces"]
+    assert [p.get("mirrored", False) for p in before] == [False, True]
+    sides = []
+    # The wide end faces -X on the part and +X on its twin. Chosen on either, both stand on it.
+    for normal, more in (([-1, 0, 0], {}), ([1, 0, 0], {"mirrored": True})):
+        client.post(f"/api/parts/{parts['foot']}/side", json={"normal": None})
+        sides.append(client.post(f"/api/parts/{parts['foot']}/side", json={"normal": normal, "up": [0, 0, 1], **more}).json()["side"])
+        pieces = view(client, parts["pair"])["pieces"]
+        assert [p["up"] for p in pieces] == [[1, 0, 0], [-1, 0, 0]] and [p["supports"] for p in pieces] == [None, None]
+        assert view(client, parts["foot"], values={"mirrored": True})["pieces"][0]["up"] == [-1, 0, 0]
+    assert sides == [[1, 0, 0], [1, 0, 0]]
+
+
 def test_the_steps_on_the_page_are_the_steps_in_the_pdf(conn, client, monkeypatch):
     parts = make(conn, lid=LID, body=BODY, box=BOX)
     shown = client.post(f"/api/parts/{parts['box']}/steps", json={}).json()["steps"]
