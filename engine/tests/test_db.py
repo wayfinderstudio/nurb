@@ -631,6 +631,31 @@ def test_moving_a_loose_part_takes_its_whole_chat_and_its_measurements(tmp_path)
         conn.close()
 
 
+def test_moving_an_assembly_takes_its_parts_and_leaves_the_others_what_they_need(tmp_path):
+    conn = db.connect(tmp_path / "x.db")
+    try:
+        home, target = (db.create_project(conn, name, folder=True) for name in ("home", "target"))
+        source = "from nurb import *\n\n@{}\ndef {}():\n    return {}\n".format
+        ids = {}
+        for name, kind, returned in (
+            ("screw", "part", "Box(1, 1, measured('long'))"), ("lid", "part", "Box(9, 9, 1)"), ("hinge", "assembly", "[use('screw')]"),
+            ("chest", "assembly", "[use('lid'), use('hinge')]"), ("shelf", "assembly", "[use('screw')]"), ("spare", "part", "Box(1, 1, 1)"),
+        ):
+            ids[name] = db.create_part(conn, home, name, source(kind, name, returned))
+        db.set_measurement(conn, home, "long", 12, "calipers")
+
+        assert db.move_design(conn, ids["chest"], target) == ids["chest"]
+
+        there = {row["name"]: row["id"] for row in db.parts_of(conn, target)}
+        assert set(there) == {"chest", "lid", "hinge", "screw"}
+        # The shelf still needs its screw, so the chest got one of its own.
+        assert {row["name"]: row["id"] for row in db.parts_of(conn, home)} == {name: ids[name] for name in ("screw", "shelf", "spare")}
+        assert there["screw"] != ids["screw"] and there["lid"] == ids["lid"]
+        assert [row["name"] for row in db.measurements_of(conn, target)] == ["long"]
+    finally:
+        conn.close()
+
+
 def test_moving_a_part_out_of_a_folder_takes_the_measurements_it_reads(tmp_path):
     conn = db.connect(tmp_path / "x.db")
     try:

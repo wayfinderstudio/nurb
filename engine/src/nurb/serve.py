@@ -2735,7 +2735,7 @@ def _routes(conn, lock, server, token, pid, lent=None):
         return await acted(work)
 
     async def part_move(request):
-        """Carry a part into another project, its history and its chat with it."""
+        """Carry a part into another project, its history and its chat with it, and the parts it places."""
         sent = await body_of(request)
 
         def work(conn):
@@ -2750,14 +2750,18 @@ def _routes(conn, lock, server, token, pid, lent=None):
                 raise _Refused(404, "no project")
             try:
                 with db.transaction(conn):
-                    source = db.move_part(conn, part_id, project_id)
-                    reset = source != project_id and fit_tests.reset_suggestions(conn, project_id, target["printer_toml"])
+                    before = conn.execute("SELECT project_id FROM parts WHERE id = ?", (part_id,)).fetchone()[0]
+                    here = db.move_design(conn, part_id, project_id)
+                    reset = before != project_id and fit_tests.reset_suggestions(conn, project_id, target["printer_toml"])
             except ValueError as exc:
                 raise _Refused(409, str(exc)) from None
             if reset:
                 # The incoming material can also invalidate a gap shared with siblings.
                 mcp_server.rebuild_print_checks(conn, project_id)
-            return {"id": part_id, "project_id": project_id}
+            if here != part_id:
+                # What stayed behind places it too, so this one is a copy that nothing has built yet.
+                engine_run.want_rebuild([here], project_id)
+            return {"id": here, "project_id": project_id}
 
         return await acted(work)
 
