@@ -1835,9 +1835,9 @@ def _routes(conn, lock, server, token, pid, lent=None):
             raise _Refused(400, str(exc)) from None
 
         def work(conn):
-            project_id, part_id = file_import.keep(conn, found, _mesh_slot)
-            engine_run.want_rebuild([part_id], project_id)
-            return {"id": project_id, "part": found["name"], "bodies": found["bodies"]}
+            project_id, made = file_import.keep(conn, found, _mesh_slot)
+            engine_run.want_rebuild(made, project_id)
+            return {"id": project_id, "part": found["name"], "parts": max(1, len(made) - 1), "bodies": found["bodies"]}
 
         return await acted(work)
 

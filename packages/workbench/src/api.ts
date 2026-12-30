@@ -2096,8 +2096,8 @@ export function importFolder(path: string): Promise<{ id: string; name: string; 
   return post("/api/import", { path })
 }
 
-/** A STEP file on this computer as a new design with the file's exact shape. */
-export function importFile(path: string): Promise<{ id: string; part: string; bodies: number }> {
+/** A STEP file on this computer as a new design with the file's exact shape. `part` is the whole file, and several `parts` are each a design of their own inside it. */
+export function importFile(path: string): Promise<{ id: string; part: string; parts: number; bodies: number }> {
   return post("/api/import/file", { path })
 }
 

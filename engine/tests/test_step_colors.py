@@ -79,7 +79,7 @@ def test_a_placed_copy_goes_before_its_part_and_an_assembly_is_for_what_says_not
     file.paint(copies[1], ORANGE)
     # Asked before it is written, because the kernel's writer leaves out what an assembly itself says.
     file.shapes.UpdateAssemblies()
-    assert [found for *_, found in stepfile._bodies(file.shapes, file.colors)[0]] == [GRAY, ORANGE, BLUE]
+    assert [found for _, _, found, _ in stepfile._bodies(file.shapes, file.colors)[0]] == [GRAY, ORANGE, BLUE]
     assert file.read(tmp_path / "a.step") == [GRAY, ORANGE, None]
 
 
@@ -183,10 +183,15 @@ def shown(conn, part_id, tmp_path):
 
 def test_the_colors_come_along_and_leave_the_shape_alone(conn, tmp_path):  # noqa: F811
     export_step(painted_dial(), tmp_path / "dial.step")
-    first, part = file_import.keep(conn, file_import.read(tmp_path / "dial.step", serve.MESH_KEEP_LIMIT), serve._mesh_slot)
+    _, (part, *_) = file_import.keep(conn, file_import.read(tmp_path / "dial.step", serve.MESH_KEEP_LIMIT), serve._mesh_slot)
     wears = ["color-ff0000-0", "color-0000ff-1"]
     assert shown(conn, part, tmp_path) == wears
-    bundle = share.bundle(conn, row(conn, first), db.latest_ok_run(conn, part), {})
+    # A file that came in before its parts did is one design, and stays as it was.
+    before = db.create_project(conn, "before")
+    db.add_project_file(conn, before, "meshes/dial.step", (tmp_path / "dial.step").read_bytes())
+    part = db.create_part(conn, before, "dial", stepfile.source("dial", "meshes/dial.step", 2))
+    assert shown(conn, part, tmp_path) == wears
+    bundle = share.bundle(conn, row(conn, before), db.latest_ok_run(conn, part), {})
     db.move_part(conn, part, db.create_project(conn, "two", folder=True))
     assert shown(conn, part, tmp_path) == wears
     landed, _ = share.land(conn, bundle)

@@ -7,14 +7,14 @@ from build123d import Box, export_step
 from build123d import import_step as reader
 
 from nurb import db, engine_run, file_import, serve, stepfile
-from test_stepfile import bracket, conn, dial, same  # noqa: F401  -- conn is a fixture
+from test_stepfile import bracket, conn, same  # noqa: F401  -- conn is a fixture
 
 LIMIT = serve.MESH_KEEP_LIMIT
 
 
 def brought(conn, tmp_path, shape, name):
     export_step(shape, tmp_path / name)
-    project, part = file_import.keep(conn, file_import.read(tmp_path / name, LIMIT), serve._mesh_slot)
+    project, (part, *_) = file_import.keep(conn, file_import.read(tmp_path / name, LIMIT), serve._mesh_slot)
     return project, conn.execute("SELECT p.*, r.source FROM parts p JOIN part_revisions r ON r.id = p.current_revision_id WHERE p.id = ?", (part,)).fetchone()
 
 
@@ -39,18 +39,8 @@ def test_the_design_is_the_file(conn, tmp_path):  # noqa: F811
     assert bytes(kept) == (tmp_path / "Motor Mount v2.STEP").read_bytes()
 
 
-def test_a_file_with_several_bodies_keeps_each_where_it_is(conn, tmp_path):  # noqa: F811
-    _, part = brought(conn, tmp_path, dial(), "dial.stp")
-    assert "@assembly" in part["source"]
-    _, out = built(conn, part, tmp_path)
-    ours, theirs = (sorted(shape.solids(), key=lambda s: s.center().X) for shape in (dial(), out))
-    assert len(theirs) == 2
-    for a, b in zip(ours, theirs):
-        same(a, b)
-
-
 @pytest.mark.parametrize("stem, name", [
-    ("class", "imported_class"), ("import_step", "imported_import_step"), ("608-2RS bearing", "imported_608_2rs_bearing"),
+    ("class", "imported_class"), ("import_step", "imported_import_step"), ("608-2RS bearing", "imported_608_2rs_bearing"), ("use", "imported_use"), ("CON", "imported_con"),
     ("Ünï", "n"), ("日本", "imported"), ("a" * 90, "a" * 60),
 ])
 def test_any_file_name_makes_a_name_that_builds(stem, name):
@@ -86,4 +76,4 @@ def test_what_cannot_come_in_says_why_and_leaves_nothing(conn, tmp_path, monkeyp
 def test_a_reader_that_dies_is_a_sentence_and_not_the_end_of_the_app(monkeypatch):
     monkeypatch.setattr(stepfile.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, -11, stdout=b""))
     with pytest.raises(ValueError, match="could not be read"):
-        stepfile.bodies(b"")
+        stepfile.contents(b"")

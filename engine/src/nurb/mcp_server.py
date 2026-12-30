@@ -689,6 +689,54 @@ def import_artwork(conn, args, base_url):
     return _ok({**found, "note": drawings.told(found)}, image=_image(drawings.picture(drawing)))
 
 
+def import_step_file(conn, args, base_url):
+    """The same as the library's Import, for a file that came with the chat: a design that is the file, part by part."""
+    from . import file_import, stepfile
+
+    project, path = _project(conn, args["project_id"]), args["mesh"]
+    file = pathlib.PurePosixPath(path)
+    if file.suffix.lower() not in stepfile.SUFFIXES or path not in db.mesh_paths(conn, project["id"]):
+        raise Refused("Choose a kept STEP file from get_project's meshes.")
+    # `file_import.add` leaves this note, and the menu's says the name before the project cleaned it for keeping.
+    before = conn.execute(
+        "SELECT p.name FROM parts p JOIN part_revisions r ON r.part_id = p.id WHERE p.project_id = ? AND p.archived = 0"
+        " AND r.note LIKE 'Imported %' AND instr(r.source, ?) ORDER BY p.created_at LIMIT 1", (project["id"], f'"{path}"'),
+    ).fetchone()
+    if before:
+        raise Refused(f"{file.name} is in this project already, with {before['name']}. Change those parts, or delete them first when the person wants to start over.")
+    data = bytes(db.project_file(conn, project["id"], path)["content"])
+    try:
+        with engine_run.store_released():
+            held = stepfile.contents(data)
+    except ValueError as exc:
+        raise Refused(f"{file.name} {exc}") from None
+    found = {"filename": file.name, "kind": stepfile, **held, **file_import.called(re.sub(r"-+", " ", file.stem))}
+    chat = db.active_chat(conn, project["id"]) if project["folder"] else None
+    draft = _part(conn, project["id"], chat["part"]) if chat else db.draft_of(conn, project["id"])
+    if draft and (draft["current_revision_id"] or draft["archived"]):
+        draft = None
+    with consent.from_here(conn, project["id"]), db.transaction(conn):
+        made = file_import.add(conn, project["id"], found, path, draft["id"] if draft else None)
+        if len(made) > 1 and not project["folder"]:
+            conn.execute("UPDATE projects SET name = ? WHERE id = ?", (found["title"], project["id"]))
+    engine_run.want_rebuild(made, project["id"])
+    rows = [conn.execute("SELECT name, title FROM parts WHERE id = ?", (one,)).fetchone() for one in made]
+    whole = rows[0]["name"]
+    _record(conn, project["id"], "import_step_file", args.get("note"), f"imported {file.name}", {"part_name": whole})
+    said = {"design": whole}
+    if len(made) > 1:
+        said["parts"] = [{"name": row["name"], "title": row["title"], "copies": len(part["at"])} for row, part in zip(rows[1:], found["parts"])]
+        said["next"] = (
+            f"{whole} is the assembly that puts the parts where the file has them. Change a part in its own source, and every copy changes with it. "
+            f"Call run_build on {whole} for its picture, then say how many parts it has and which are used more than once."
+        )
+    else:
+        said["next"] = f"Call run_build on {whole} for its picture."
+    if why := file_import.as_one(found):
+        said["tell_the_person"] = why
+    return _ok(said)
+
+
 def compare_print(conn, args, base_url):
     from . import print_compare
 
@@ -4229,6 +4277,7 @@ HANDLERS = {
     "set_label": set_label,
     "add_object": add_object,
     "import_artwork": import_artwork,
+    "import_step_file": import_step_file,
     "profile_object": profile_object,
     "measure_object": measure_object,
     "delete_label": delete_label,

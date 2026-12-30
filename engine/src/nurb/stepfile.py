@@ -20,6 +20,8 @@ import sys
 import tempfile
 import unicodedata
 
+from . import step_parts
+
 SUFFIXES = (".step", ".stp")
 
 # How many files stay read. A part runs again on every save and the file never changes, and
@@ -72,14 +74,14 @@ def hexed(color):
 
 
 def _bodies(shapes, colors):
-    """([(name, solid, color or None)], loose faces, whether there is anything at all) in the file's own order, each where the
-    whole file puts it.
+    """([(name, solid, color or None, where)], loose faces, whether there is anything at all) in the file's own order. A solid is
+    as its own part was drawn, and `where` is the place the whole file gives it.
 
     A color can stand on one placed copy, on a body, on a part, on its faces or on an assembly, and they count in that order:
     a copy was recolored on purpose, and what an assembly says is for whatever says nothing itself. Read here, because
     build123d's reader misses a color on one body of several and gives an assembly the color of its largest face.
     """
-    from build123d import Location, Shape, Solid
+    from build123d import Location, Shape
     from nanocct.NCollection import NCollection_Sequence
     from nanocct.TCollection import TCollection_AsciiString
     from nanocct.TDataStd import TDataStd_Name
@@ -136,7 +138,7 @@ def _bodies(shapes, colors):
         own = inside_of(path) or own
         for solid in solids:
             color = own or painted.get(solid.wrapped) or (whole if len(solids) == 1 else None) or _mostly(solid, painted, whole) or whole or inherited
-            out.append((name, Solid(solid.moved(at).wrapped), color))
+            out.append((name, solid, color, at))
 
     free = Labels()
     shapes.GetFreeShapes(free)
@@ -160,13 +162,20 @@ def read(path):
     """([(name, solid, color or None)], how many loose faces were left out) for a STEP file, in mm."""
     path = pathlib.Path(path)
     try:
-        return _read(path)
+        found, loose = _read(path)
     except ValueError as exc:
         raise ValueError(f"{path.name} {exc}") from None
+    return [(name, _placed(solid, at), color) for name, solid, color, at in found], loose
+
+
+def _placed(solid, at):
+    from build123d import Solid
+
+    return Solid(solid.moved(at).wrapped)
 
 
 def _read(path):
-    """`read`, whose refusals go on from the file's name."""
+    """What `_bodies` found, and how many loose faces. Its refusals go on from the file's name."""
     unreadable = (
         "could not be read as a STEP model. The download may be cut short or not a STEP file at all; "
         "download it again, or look for the same model as STL"
@@ -189,15 +198,19 @@ def _read(path):
 
 @functools.lru_cache(maxsize=KEPT)
 def _read_once(path, digest):
-    return tuple(read(path)[0])
+    try:
+        return tuple(_read(path)[0])
+    except ValueError as exc:
+        raise ValueError(f"{path.name} {exc}") from None
 
 
-def import_step(file_name, body=None):
+def import_step(file_name, body=None, placed=True):
     """A STEP file's exact solid.
 
-    It is in mm and where the file puts it. A relative path is read from the project, where
-    a file attached in chat is kept under `meshes/`. One body comes back as a Solid. Several come back as a Compound with a child
-    for each, and `body` picks one, by its number from 1 or by its name in the file.
+    It is in mm and where the file puts it. A relative path is read from the project, where a file attached in chat is kept under
+    `meshes/`. One body comes back as a Solid. Several come back as a Compound with a child
+    for each, and `body` picks one, by its number from 1 or by its name in the file. With `placed=False` that one is where
+    its own part was drawn instead, which is how it lies before an assembly moves it.
 
     Each is shown in the color the file gives it, which is for looks and asks for no filament. `add_color` chooses another.
     """
@@ -224,9 +237,9 @@ def import_step(file_name, body=None):
 
     looks = LOOKS.get()
 
-    def own(name, solid, color):
+    def own(name, solid, color, at):
         # A new Solid each time, so that a label or a color a part gives it stays in that build.
-        out = Solid(solid.wrapped)
+        out = _placed(solid, at) if placed else Solid(solid.wrapped)
         out.label = name
         # The kernel's own color, because build123d carries it through cuts, fillets and moves.
         out.color = Color(color or PLAIN)
@@ -234,6 +247,8 @@ def import_step(file_name, body=None):
             looks.add(hexed(out.color))
         return out
 
+    if body is None and not placed and len(found) > 1:
+        raise ValueError("placed=False is for one body. Say which with body=1")
     if body is None:
         solids = [own(*one) for one in found]
         if len(solids) == 1:
@@ -242,7 +257,7 @@ def import_step(file_name, body=None):
         # For when all of them are cut as one, which leaves one color.
         out.color = max(solids, key=lambda solid: solid.volume).color
         return out
-    names = [name for name, _, _ in found]
+    names = [name for name, *_ in found]
     if isinstance(body, int) and not isinstance(body, bool) and 1 <= body <= len(found):
         return own(*found[body - 1])
     if names.count(body) == 1:
@@ -252,21 +267,24 @@ def import_step(file_name, body=None):
     raise ValueError(f"{given.name} has {why} {body!r}; it holds {listed}. Pick one by its number")
 
 
-def bodies(data):
-    """How many solids these bytes hold. Read in a process of its own, because the file is a stranger's and a fault in the
-    kernel ends whatever process it happens in. Raises ValueError with a sentence that goes on from the file's name."""
+def contents(data):
+    """What these bytes hold: {"bodies": how many solids}, and for several what `step_parts.plan` makes of them. Read in a
+    process of its own, because the file is a stranger's and a fault in the kernel ends whatever process it happens in.
+    Raises ValueError with a sentence that goes on from the file's name."""
     try:
         ran = subprocess.run(
             [sys.executable, "-I", "-m", "nurb.stepfile"], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=SECONDS,
         )
         said = json.loads(ran.stdout.splitlines()[-1] if ran.stdout else b"")
+        if "problem" not in said and "parts" in said:
+            said["parts"] = step_parts.checked(said, said["bodies"])
     except subprocess.TimeoutExpired:
         raise ValueError(f"took longer than {SECONDS} seconds to read. Export it again with less detail, or only the part you need") from None
-    except ValueError:
+    except (ValueError, KeyError, TypeError):
         raise ValueError("could not be read as a STEP model. Export it again, or look for the same model as STL") from None
     if "problem" in said:
         raise ValueError(said["problem"])
-    return said["bodies"]
+    return said
 
 
 def source(name, path, bodies):
@@ -283,7 +301,8 @@ if __name__ == "__main__":
         _path = pathlib.Path(_folder) / "file.step"
         _path.write_bytes(sys.stdin.buffer.read())
         try:
-            _said = {"bodies": len(_read(_path)[0])}
+            _found = _read(_path)[0]
+            _said = {"bodies": len(_found), **(step_parts.plan(_found) if len(_found) > 1 else {})}
         except ValueError as _exc:
             _said = {"problem": str(_exc)}
     # The kernel writes to the same place while it reads, so what is said goes last and on a line of its own.
